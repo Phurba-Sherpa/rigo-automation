@@ -1,68 +1,93 @@
-from playwright.sync_api import sync_playwright
-from datetime import datetime
 import json
+import re
 import sys
 import time
+from datetime import datetime
 
-with open("credentials.json") as f:
-    creds = json.load(f)
+from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 LOGIN_URL = "https://app.rigohr.com/login"
+APP_URL = re.compile(r"^https://app\.rigohr\.com/(?!login(?:[/?#]|$))")
+SESSION_FILE = "session.json"
 MAX_RETRIES = 3
 
-with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
-    context = browser.new_context()
-    page = context.new_page()
+
+def login(page: Page) -> None:
+    """Sign in through Microsoft in the caller's browser context."""
+    with open("credentials.json") as f:
+        creds = json.load(f)
+
+    microsoft = page.get_by_role("button", name="Continue with Microsoft", exact=True)
+    network_error = page.get_by_text("Network error", exact=False)
+    for attempt in range(1, MAX_RETRIES + 1):
+        page.goto(LOGIN_URL)
+        page.fill('input[name="login"]', creds["email"])
+        page.get_by_role("button", name="Continue", exact=True).click()
+        try:
+            microsoft.or_(network_error).first.wait_for(timeout=15000)
+        except PlaywrightTimeoutError as exc:
+            page.screenshot(path="debug_after_email.png", full_page=True)
+            raise RuntimeError("Microsoft sign-in button did not appear.") from exc
+
+        if not network_error.is_visible():
+            break
+        print(
+            f"[{datetime.now()}] Attempt {attempt}: network error after email submit."
+        )
+        if attempt == MAX_RETRIES:
+            raise RuntimeError("Repeated network error after email submit.")
+        time.sleep(10 * attempt)
+
+    microsoft.click(timeout=15000)
+    if APP_URL.match(page.url):
+        return
+
+    password = page.locator('#i0118:visible, input[name="passwd"]:visible').first
+    try:
+        password.wait_for(timeout=10000)
+    except PlaywrightTimeoutError:
+        # A trusted Microsoft session can return directly to RigoHR.
+        pass
+    else:
+        if not page.url.startswith("https://login.microsoftonline.com/"):
+            raise RuntimeError(
+                "Unexpected sign-in host. Stopping before password entry."
+            )
+        password.fill(creds["password"])
+        page.locator("#idSIButton9").click()
+
+    if not APP_URL.match(page.url):
+        # Microsoft reuses the Sign in button ID on the Stay signed in? prompt.
+        yes = page.get_by_role("button", name="Yes", exact=True)
+        try:
+            yes.wait_for(timeout=8000)
+        except PlaywrightTimeoutError:
+            pass
+        else:
+            yes.click()
 
     try:
-        for attempt in range(1, MAX_RETRIES + 1):
-            page.goto(LOGIN_URL)
-            page.fill('input[name="login"]', creds["email"])
-            page.get_by_role("button", name="Continue", exact=True).click()
-            page.wait_for_timeout(3000)
+        page.wait_for_url(APP_URL, timeout=15000)
+    except PlaywrightTimeoutError as exc:
+        page.screenshot(path="debug_login.png", full_page=True)
+        raise RuntimeError("Sign-in did not return to RigoHR.") from exc
 
-            if page.get_by_text("Network error", exact=False).is_visible():
-                print(f"[{datetime.now()}] Attempt {attempt}: 'Network error' after email submit.")
-                if attempt == MAX_RETRIES:
-                    raise Exception("Repeated 'Network error' after email submit — giving up.")
-                time.sleep(10 * attempt)
-                continue
-            break
 
+def main() -> None:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context()
         try:
-            page.get_by_role("button", name="Continue with Microsoft", exact=True).click(timeout=15000)
-        except Exception:
-            page.screenshot(path="debug_after_email.png", full_page=True)
-            raise Exception(f"Microsoft button not found. URL: {page.url}")
+            login(context.new_page())
+            context.storage_state(path=SESSION_FILE)
+            print(f"[{datetime.now()}] Daily login successful. Session refreshed.")
+        except Exception as e:
+            print(f"[{datetime.now()}] Daily login failed: {e}", file=sys.stderr)
+            raise SystemExit(1) from e
+        finally:
+            browser.close()
 
-        password_field = page.locator("#i0118")
-        try:
-            password_field.wait_for(timeout=10000)
-            password_field.fill(creds["password"])
-            page.click("#idSIButton9")
 
-            stay_signed_in = page.locator("#idSIButton9")
-            try:
-                stay_signed_in.wait_for(timeout=8000)
-                stay_signed_in.click()
-            except Exception:
-                pass
-        except Exception:
-            print(f"[{datetime.now()}] No password prompt — already trusted/logged in.")
-
-        page.wait_for_timeout(2000)
-        try:
-            page.wait_for_url("https://app.rigohr.com/**", timeout=15000)
-        except Exception:
-            page.screenshot(path="debug_login.png", full_page=True)
-            raise Exception(f"Never reached app.rigohr.com, final URL: {page.url}")
-
-        context.storage_state(path="session.json")
-        print(f"[{datetime.now()}] Daily login successful. Session refreshed.")
-
-    except Exception as e:
-        print(f"[{datetime.now()}] Daily login failed: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    browser.close()
+if __name__ == "__main__":
+    main()

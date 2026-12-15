@@ -4,14 +4,12 @@ from datetime import datetime
 
 from playwright.sync_api import sync_playwright
 
-from office_check import require_office_network
-
-require_office_network("check-in", retries=3, timeout_sec=2, retry_delay=2.0)
+from clock_page import new_clock_page, open_clock_page
+from daily_login import SESSION_FILE
 
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
-    context = browser.new_context(storage_state="session.json")
-    page = context.new_page()
+    page = new_clock_page(browser)
 
     api_success = {"done": False}
 
@@ -23,14 +21,9 @@ with sync_playwright() as p:
             if response.status < 400:
                 api_success["done"] = True
 
-    page.on("response", check_response)
-
-    page.goto("https://app.rigohr.com/hr/clock/in")
-    page.wait_for_timeout(2000)
-
     try:
-        button = page.get_by_role("button").filter(has_text="Clock In")
-        button.wait_for(timeout=15000)
+        button = open_clock_page(page, "in")
+        page.on("response", check_response)
         button.click()
 
         submit_button = page.locator('button[aria-label="CheckIn Submit Button"]')
@@ -57,7 +50,7 @@ with sync_playwright() as p:
     except Exception as e:
         page.screenshot(path="debug_checkin_failure.png", full_page=True)
         print(f"[{datetime.now()}] Check-in failed: {e}", file=sys.stderr)
-        sys.exit(1)
+        raise SystemExit(1) from e
 
-    context.storage_state(path="session.json")
+    page.context.storage_state(path=SESSION_FILE)
     browser.close()
