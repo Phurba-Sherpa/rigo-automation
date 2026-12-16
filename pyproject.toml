@@ -1,7 +1,7 @@
 [project]
 name = "rigo-automation"
 version = "0.1.0"
-description = "Automates RigoHR clock in/out via Playwright, triggered on boot/shutdown"
+description = "RigoHR attendance via Playwright with automatic login, manual check-in and scheduled weekday check-out"
 requires-python = ">=3.10"
 dependencies = [
     "playwright>=1.47",

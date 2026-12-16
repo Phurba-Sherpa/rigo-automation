@@ -1,5 +1,5 @@
 [Unit]
-Description=Attendance check-in on boot
+Description=Manual RigoHR check-in
 After=network-online.target attendance-login.service
 Requires=attendance-login.service
 Wants=network-online.target
@@ -11,6 +11,3 @@ User=phurba
 WorkingDirectory=/home/phurba/personal/rigo-automation
 StandardOutput=append:/home/phurba/personal/rigo-automation/checkin.log
 StandardError=append:/home/phurba/personal/rigo-automation/checkin.log
-
-[Install]
-WantedBy=multi-user.target
